@@ -1,0 +1,208 @@
+<!doctype html>
+
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kids Coloring App — Single File</title>
+  <style>
+    :root{--bg:#f7fafc;--card:#ffffff;--accent:#0ea5a4}
+    html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial}
+    body{background:var(--bg);display:flex;align-items:stretch;justify-content:center;padding:12px}
+    .app{width:100%;max-width:900px;background:var(--card);box-shadow:0 8px 24px rgba(15,23,42,0.08);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+    header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #eef2f7}
+    header h1{font-size:16px;margin:0}
+    .toolbar{display:flex;gap:8px;align-items:center}
+    button{background:#0ea5a4;color:#fff;border:none;padding:8px 10px;border-radius:8px;font-weight:600}
+    .btn-ghost{background:transparent;color:#0f172a;border:1px solid #e6eef0}
+    .controls{display:flex;gap:8px;align-items:center;padding:12px;flex-wrap:wrap}
+    .palette{display:flex;gap:6px;align-items:center}
+    .swatch{width:36px;height:36px;border-radius:8px;border:2px solid rgba(0,0,0,0.06);box-shadow:0 2px 6px rgba(2,6,23,0.04);cursor:pointer}
+    .swatch.active{outline:3px solid rgba(14,165,164,0.12)}
+    .canvas-wrap{flex:1;display:flex;align-items:center;justify-content:center;padding:12px}
+    canvas{background:linear-gradient(180deg,#fff,#f8fafc);border-radius:10px;touch-action:none;max-width:100%;width:100%;height:calc(100vh - 240px);box-shadow:inset 0 2px 6px rgba(2,6,23,0.03)}
+    .bottom{display:flex;justify-content:space-between;align-items:center;padding:12px;border-top:1px solid #eef2f7}
+    input[type=range]{width:120px}
+    .info{font-size:12px;color:#475569}
+    @media(min-width:900px){canvas{height:640px}}
+  </style>
+</head>
+<body>
+  <div class="app" role="application">
+    <header>
+      <h1>Kids Coloring App — Single File</h1>
+      <div class="toolbar">
+        <button id="saveBtn">Save PNG</button>
+        <button id="clearBtn" class="btn-ghost">Clear</button>
+        <button id="undoBtn" class="btn-ghost">Undo</button>
+      </div>
+    </header><div class="controls">
+  <div class="palette" id="palette"></div>
+  <label style="display:flex;align-items:center;gap:8px;margin-left:8px">
+    Brush
+    <input id="size" type="range" min="2" max="48" value="12">
+  </label>
+  <button id="eraser" class="btn-ghost">Eraser</button>
+  <button id="fill" class="btn-ghost">Fill</button>
+  <label style="display:flex;align-items:center;gap:8px">
+    Bg
+    <input id="bgColor" type="color" value="#ffffff" style="width:44px;height:36px;border-radius:6px;border:1px solid #e6eef0">
+  </label>
+  <div style="margin-left:auto" class="info">Tip: touch to draw. Works offline (no servers).</div>
+</div>
+
+<div class="canvas-wrap">
+  <canvas id="c"></canvas>
+</div>
+
+<div class="bottom">
+  <div class="info">Made for mobile — big buttons, touch friendly</div>
+  <div class="info">Colors: rainbow | Undo: up to 20</div>
+</div>
+
+  </div><script>
+// --- Setup ---
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d', { alpha: true });
+let drawing = false;
+let last = null;
+let strokeColor = '#ef4444';
+let strokeWidth = 12;
+let isEraser = false;
+let undoStack = [];
+const MAX_UNDO = 20;
+
+function resizeCanvas(){
+  const ratio = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.max(300, Math.floor(rect.width * ratio));
+  canvas.height = Math.max(300, Math.floor(rect.height * ratio));
+  ctx.scale(ratio, ratio);
+  redrawFromBuffer();
+}
+
+window.addEventListener('resize', () => {
+  // store current image, then resize and restore
+  pushUndo();
+  resizeCanvas();
+});
+
+// --- Palette (rainbow) ---
+const paletteEl = document.getElementById('palette');
+const rainbow = ['#ef4444','#f97316','#eab308','#16a34a','#0ea5a4','#3b82f6','#8b5cf6','#ec4899'];
+rainbow.forEach(c => {
+  const sw = document.createElement('button');
+  sw.className='swatch';
+  sw.style.background = c;
+  sw.addEventListener('click', ()=>{ setColor(c); });
+  paletteEl.appendChild(sw);
+});
+
+function setColor(c){
+  strokeColor = c; isEraser = false; updateActive();
+}
+function updateActive(){
+  document.querySelectorAll('.swatch').forEach(s=> s.classList.toggle('active', s.style.backgroundColor === tinyRgb(strokeColor)));
+}
+
+// tiny helper to compare rgb strings
+function tinyRgb(hex){
+  const div = document.createElement('div'); div.style.color = hex; document.body.appendChild(div);
+  const rgb = getComputedStyle(div).color; div.remove(); return rgb;
+}
+
+// --- Controls ---
+const size = document.getElementById('size');
+size.addEventListener('input', e => { strokeWidth = +e.target.value; });
+
+const eraserBtn = document.getElementById('eraser');
+eraserBtn.addEventListener('click', ()=>{ isEraser = !isEraser; eraserBtn.classList.toggle('btn-ghost', !isEraser); if(isEraser) eraserBtn.textContent='Eraser ✓'; else eraserBtn.textContent='Eraser'; pushUndo(); });
+
+const fillBtn = document.getElementById('fill');
+fillBtn.addEventListener('click', ()=>{ // simple fill background
+  pushUndo();
+  const bg = document.getElementById('bgColor').value;
+  ctx.save(); ctx.globalCompositeOperation = 'destination-over'; ctx.fillStyle = bg; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.restore(); redrawFromBuffer(); });
+
+const bgColor = document.getElementById('bgColor');
+bgColor.addEventListener('input', ()=>{
+  // change visible background (not the canvas content) by drawing a filled rect beneath
+  pushUndo();
+  ctx.save(); ctx.globalCompositeOperation = 'destination-over'; ctx.fillStyle = bgColor.value; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.restore(); redrawFromBuffer();
+});
+
+// Save/Clear/Undo
+const saveBtn = document.getElementById('saveBtn');
+saveBtn.addEventListener('click', ()=>{
+  const link = document.createElement('a');
+  link.download = 'coloring.png';
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+});
+
+const clearBtn = document.getElementById('clearBtn');
+clearBtn.addEventListener('click', ()=>{ pushUndo(); ctx.clearRect(0,0,canvas.width,canvas.height); redrawFromBuffer(); });
+
+const undoBtn = document.getElementById('undoBtn');
+undoBtn.addEventListener('click', undo);
+
+function pushUndo(){
+  try{
+    if(undoStack.length >= MAX_UNDO) undoStack.shift();
+    undoStack.push(canvas.toDataURL());
+  }catch(e){ console.warn('undo push failed', e); }
+}
+function undo(){
+  if(undoStack.length===0) return; const data = undoStack.pop(); const img = new Image(); img.onload = ()=>{ ctx.clearRect(0,0,canvas.width,canvas.height); ctx.drawImage(img,0,0,canvas.width,canvas.height); }; img.src = data; }
+
+// --- Drawing ---
+function getPointerPos(e){
+  const rect = canvas.getBoundingClientRect();
+  if(e.touches && e.touches[0]){
+    return { x: (e.touches[0].clientX - rect.left), y: (e.touches[0].clientY - rect.top) };
+  } else {
+    return { x: (e.clientX - rect.left), y: (e.clientY - rect.top) };
+  }
+}
+
+function startDraw(e){ e.preventDefault(); drawing = true; last = getPointerPos(e); pushUndo(); }
+function moveDraw(e){ if(!drawing) return; e.preventDefault(); const p = getPointerPos(e); drawLine(last.x, last.y, p.x, p.y); last = p; }
+function endDraw(e){ if(!drawing) return; drawing=false; last=null; }
+
+function drawLine(x1,y1,x2,y2){
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.lineWidth = strokeWidth;
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+  ctx.strokeStyle = isEraser ? 'rgba(0,0,0,1)' : strokeColor;
+  if(isEraser){ ctx.globalCompositeOperation = 'destination-out'; ctx.stroke(); ctx.globalCompositeOperation = 'source-over'; }
+  else { ctx.globalCompositeOperation = 'source-over'; ctx.strokeStyle = strokeColor; ctx.stroke(); }
+}
+
+// Touch & mouse
+canvas.addEventListener('mousedown', startDraw);
+canvas.addEventListener('mousemove', moveDraw);
+window.addEventListener('mouseup', endDraw);
+canvas.addEventListener('touchstart', startDraw, {passive:false});
+canvas.addEventListener('touchmove', moveDraw, {passive:false});
+window.addEventListener('touchend', endDraw);
+
+// --- Simple buffer redraw if needed ---
+function redrawFromBuffer(){ /* no-op for now */ }
+
+// Initialize
+(function init(){
+  // set default color active
+  setColor(rainbow[0]);
+  updateActive();
+  resizeCanvas();
+  // draw simple friendly outline / sticker to start
+  ctx.save(); ctx.font='20px sans-serif'; ctx.fillStyle='rgba(0,0,0,0.06)'; ctx.fillText('Draw here — touch friendly', 18, 40); ctx.restore();
+})();
+
+// Prevent scrolling when touching canvas on mobile
+canvas.addEventListener('touchstart', e => e.preventDefault(), {passive:false});
+
+// Accessibility: keyboard shortcuts
+window.addEventListener('keydown', (e)=>{ if(e.key==='z' && (e.ctrlKey||e.metaKey)) { e.preventDefault(); undo(); } });
+
+</script></body>
+</html>
